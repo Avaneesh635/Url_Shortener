@@ -9,15 +9,15 @@ from main import app
 
 @pytest.fixture(scope="session")
 def client():
-    redis_client.delete("url:rate:login:testclient")
     with TestClient(app) as c:
+        redis_client.delete("url:rate:login:testclient")
         yield c
-    # Clean up all temporary pytest_* users (cascades to their links & clicks)
-    with pool.connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM url_users WHERE username LIKE 'pytest_%';")
-        conn.commit()
-    redis_client.delete("url:rate:login:testclient")
+        # Run cleanup BEFORE TestClient exits and lifespan closes pool/redis_client
+        with pool.connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("DELETE FROM url_users WHERE username LIKE 'pytest_%';")
+            conn.commit()
+        redis_client.delete("url:rate:login:testclient")
 
 
 @pytest.fixture(scope="session")
