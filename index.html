@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>URL Shortener</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 900px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
+    h1, h2, h3 { margin: 0 0 10px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input { background: #0f172a; color: #e2e8f0; border: 1px solid #475569; border-radius: 6px; padding: 8px 10px; }
+    button { background: #2563eb; color: white; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
+    button.sec { background: #475569; }
+    button.danger { background: #dc2626; }
+    a { color: #38bdf8; }
+    .hidden { display: none; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #334155; }
+    .badge.admin { background: #7c3aed; }
+    .badge.redis { background: #059669; }
+    .badge.postgres { background: #0284c7; }
+    .link-row { border-top: 1px solid #334155; padding: 10px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .muted { color: #94a3b8; font-size: 13px; word-break: break-all; }
+    #msg { padding: 10px; border-radius: 6px; margin-bottom: 12px; background: #334155; }
+  </style>
+</head>
+<body>
+  <div class="row" style="justify-content: space-between; margin-bottom: 16px;">
+    <h1>URL Shortener</h1>
+    <div id="userBar" class="hidden row">
+      <span id="userLabel"></span>
+      <button class="sec" onclick="logout()">Logout</button>
+    </div>
+  </div>
+
+  <div id="msg" class="hidden"></div>
+
+  <div id="authCard" class="card">
+    <h2>Sign In or Register</h2>
+    <div class="row">
+      <input id="username" placeholder="username" />
+      <input id="password" type="password" placeholder="password" />
+      <button onclick="login()">Login</button>
+      <button class="sec" onclick="register()">Register</button>
+    </div>
+  </div>
+
+  <div id="adminCard" class="card hidden">
+    <div class="row" style="justify-content: space-between;">
+      <h3>Admin Dashboard</h3>
+      <button class="sec" onclick="loadGlobalStats()">Refresh Stats</button>
+    </div>
+    <p id="statsLine" class="muted">Loading stats...</p>
+    <div class="row">
+      <input id="promoteUser" placeholder="username to promote" />
+      <button onclick="promote()">Promote to Admin</button>
+    </div>
+  </div>
+
+  <div id="appArea" class="hidden">
+    <div class="card">
+      <h3>Shorten a URL</h3>
+      <div class="row">
+        <input id="longUrl" placeholder="https://example.com/very/long/path" style="flex: 2; min-width: 240px;" />
+        <input id="customCode" placeholder="custom code (optional)" style="flex: 1; min-width: 140px;" />
+        <button onclick="createLink()">Shorten</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+        <h3>Your Links</h3>
+        <div class="row">
+          <button class="sec" onclick="if(page>1){page--; loadLinks();}">Prev</button>
+          <span id="pageLabel" class="muted">Page 1</span>
+          <button class="sec" onclick="page++; loadLinks();">Next</button>
+        </div>
+      </div>
+      <div id="linkList"></div>
+    </div>
+
+    <div id="analyticsCard" class="card hidden">
+      <div class="row" style="justify-content: space-between;">
+        <h3 id="aTitle"></h3>
+        <button class="sec" onclick="document.getElementById('analyticsCard').classList.add('hidden')">Close</button>
+      </div>
+      <p id="aMeta" class="muted"></p>
+      <div id="aClicks"></div>
+    </div>
+  </div>
+
+<script>
+let token = localStorage.getItem("url_token");
+let currentUser = null;
+let page = 1;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function notify(text) {
+  const el = document.getElementById("msg");
+  el.textContent = text;
+  el.classList.remove("hidden");
+  setTimeout(() => el.classList.add("hidden"), 4000);
+}
+
+async function req(method, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail;
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+async function register() {
+  try {
+    const u = await req("POST", "/auth/register", {
+      username: document.getElementById("username").value,
+      password: document.getElementById("password").value
+    });
+    notify(`Registered ${u.username} (${u.role}). Now click Login.`);
+  } catch (e) { notify(e.message); }
+}
+
+async function login() {
+  try {
+    const data = await req("POST", "/auth/login", {
+      username: document.getElementById("username").value,
+      password: document.getElementById("password").value
+    });
+    token = data.access_token;
+    localStorage.setItem("url_token", token);
+    await boot();
+  } catch (e) { notify(e.message); }
+}
+
+function logout() {
+  token = null;
+  currentUser = null;
+  localStorage.removeItem("url_token");
+  renderAuth();
+}
+
+function renderAuth() {
+  const loggedIn = Boolean(currentUser);
+  document.getElementById("authCard").classList.toggle("hidden", loggedIn);
+  document.getElementById("appArea").classList.toggle("hidden", !loggedIn);
+  document.getElementById("userBar").classList.toggle("hidden", !loggedIn);
+  document.getElementById("adminCard").classList.toggle("hidden", !loggedIn || currentUser.role !== "admin");
+  document.getElementById("analyticsCard").classList.add("hidden");
+  if (loggedIn) {
+    document.getElementById("userLabel").innerHTML =
+      `${esc(currentUser.username)} <span class="badge ${esc(currentUser.role)}">${esc(currentUser.role)}</span>`;
+  }
+}
+
+async function boot() {
+  if (!token) { renderAuth(); return; }
+  try {
+    currentUser = await req("GET", "/auth/me");
+    renderAuth();
+    await loadLinks();
+    if (currentUser.role === "admin") await loadGlobalStats();
+  } catch {
+    logout();
+  }
+}
+
+async function loadGlobalStats() {
+  try {
+    const s = await req("GET", "/links/stats");
+    document.getElementById("statsLine").innerHTML =
+      `Total Links: <b>${s.total_links}</b> | Total Clicks: <b>${s.total_clicks}</b> ` +
+      `<span class="badge ${esc(s.source)}">source: ${esc(s.source)}</span>`;
+  } catch (e) { notify(e.message); }
+}
+
+async function promote() {
+  try {
+    const r = await req("POST", "/auth/promote", { username: document.getElementById("promoteUser").value });
+    document.getElementById("promoteUser").value = "";
+    notify(`Promoted ${r.username} to ${r.role}`);
+  } catch (e) { notify(e.message); }
+}
+
+async function createLink() {
+  const custom = document.getElementById("customCode").value.trim();
+  const payload = { long_url: document.getElementById("longUrl").value.trim() };
+  if (custom) payload.custom_code = custom;
+  try {
+    const r = await req("POST", "/links", payload);
+    document.getElementById("longUrl").value = "";
+    document.getElementById("customCode").value = "";
+    notify(`Created /r/${r.short_code}`);
+    await loadLinks();
+    if (currentUser.role === "admin") await loadGlobalStats();
+  } catch (e) { notify(e.message); }
+}
+
+async function loadLinks() {
+  document.getElementById("pageLabel").textContent = `Page ${page}`;
+  try {
+    const list = await req("GET", `/links?page=${page}&limit=10`);
+    const el = document.getElementById("linkList");
+    el.innerHTML = list.length ? list.map(l => `
+      <div class="link-row">
+        <div>
+          <a href="/r/${esc(l.short_code)}" target="_blank" onclick="setTimeout(loadLinks, 500)">/r/${esc(l.short_code)}</a>
+          <span class="badge">${Number(l.click_count)} clicks</span>
+          <div class="muted">${esc(l.long_url)} · by ${esc(l.owner)}</div>
+        </div>
+        <div class="row">
+          <button class="sec" onclick="viewAnalytics(${Number(l.id)})">Stats</button>
+          <button class="danger" onclick="deleteLink(${Number(l.id)})">Delete</button>
+        </div>
+      </div>
+    `).join("") : `<p class="muted">No links yet.</p>`;
+  } catch (e) { notify(e.message); }
+}
+
+async function viewAnalytics(id) {
+  try {
+    const s = await req("GET", `/links/${id}/stats`);
+    document.getElementById("analyticsCard").classList.remove("hidden");
+    document.getElementById("aTitle").textContent = `/r/${s.short_code} · ${s.total_clicks} clicks`;
+    document.getElementById("aMeta").textContent = s.long_url;
+    document.getElementById("aClicks").innerHTML = s.recent_clicks.length
+      ? s.recent_clicks.map(c => `<div class="muted">${new Date(c.clicked_at).toLocaleString()} · ${esc(c.user_agent)}</div>`).join("")
+      : `<div class="muted">No clicks recorded yet.</div>`;
+  } catch (e) { notify(e.message); }
+}
+
+async function deleteLink(id) {
+  try {
+    await req("DELETE", `/links/${id}`);
+    document.getElementById("analyticsCard").classList.add("hidden");
+    await loadLinks();
+    if (currentUser.role === "admin") await loadGlobalStats();
+  } catch (e) { notify(e.message); }
+}
+
+boot();
+</script>
+</body>
+</html>
